@@ -14,6 +14,12 @@
     message.textContent = text;
     message.classList.toggle('is-error', isError);
   }
+  function authError(error) {
+    const detail = error?.message || '';
+    return /failed to fetch|network|fetch failed/i.test(detail)
+      ? 'The account service is unavailable. Please try again shortly.'
+      : detail || 'Could not reach the account service. Please try again.';
+  }
   function showGate() {
     document.body.classList.add('auth-pending');
     gate.hidden = false;
@@ -93,18 +99,27 @@
     submit.disabled = true;
     const email = document.querySelector('#auth-email').value.trim();
     const password = document.querySelector('#auth-password').value;
-    const result = mode === 'signup'
-      ? await client.auth.signUp({email,password,options:{emailRedirectTo:location.origin+'/version-b'}})
-      : await client.auth.signInWithPassword({email,password});
-    submit.disabled = false;
-    if (result.error) return status(result.error.message, true);
-    if (mode === 'signup' && !result.data.session) status('Check your email to confirm your account, then sign in.');
-    else if (result.data.session) await showApp(result.data.session);
+    try {
+      const result = mode === 'signup'
+        ? await client.auth.signUp({email,password,options:{emailRedirectTo:location.origin+'/version-b'}})
+        : await client.auth.signInWithPassword({email,password});
+      if (result.error) return status(authError(result.error), true);
+      if (mode === 'signup' && !result.data.session) status('Check your email to confirm your account, then sign in.');
+      else if (result.data.session) await showApp(result.data.session);
+    } catch {
+      status('The account service is unavailable. Please try again shortly.', true);
+    } finally {
+      submit.disabled = false;
+    }
   });
   document.querySelector('#auth-google').addEventListener('click', async () => {
     if (!client) return status('Account sign-in is not configured yet.', true);
-    const {error} = await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+'/version-b'}});
-    if (error) status(error.message, true);
+    try {
+      const {error} = await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+'/version-b'}});
+      if (error) status(authError(error), true);
+    } catch {
+      status('The account service is unavailable. Please try again shortly.', true);
+    }
   });
   document.querySelector('#account-button').addEventListener('click', () => {
     const menu = document.querySelector('#account-menu');
