@@ -132,6 +132,44 @@ def make_historical_events():
     return events
 
 
+def make_ga_topup_events():
+    """68 additional current-time demo visitors: 30 A, 38 B (468 total in GA)."""
+    events = []
+    for variant, size in (('A', 30), ('B', 38)):
+        for i in range(size):
+            uid = f'voyage-ga-demo-topup-{variant}-{i:03d}'
+            common = {'app': 'voyage', 'schema_version': 1,
+                      'experiment_id': DEMO_ID, 'experiment_variant': variant,
+                      'assignment_type': 'synthetic_test', 'demo_dataset': DATASET,
+                      'test_data': True, 'page_name': 'version_b' if variant == 'B' else 'planner'}
+
+            def add(name, **extra):
+                events.append({'event': name, 'distinct_id': uid,
+                               'properties': {**common, **extra}})
+
+            add('page_view')
+            add('experiment_exposure')
+            if variant == 'A':
+                if i < 18: add('plan_started')
+                if i < 12: add('plan_generated', duration_seconds=140)
+                if i < 5: add('plan_downloaded')
+                add('session_summary', session_duration_seconds=200,
+                    meaningful_clicks=2 + i % 4)
+            else:
+                if i < 27: add('destination_viewed')
+                if i < 25: add('plan_started')
+                if i < 21: add('plan_generated', duration_seconds=140)
+                if i < 20: add('plan_auto_saved')
+                if i < 7: add('pdf_checkout_viewed')
+                if i < 4: add('pdf_payment_started')
+                if i < 2:
+                    add('pdf_payment_verified', amount_inr=49, payment_mode='synthetic_test')
+                    add('plan_downloaded', format='pdf')
+                add('session_summary', session_duration_seconds=345,
+                    meaningful_clicks=4 + i % 5)
+    return events
+
+
 def request_json(url, payload, expected=(200, 202, 204)):
     req=urllib.request.Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=30) as response:
@@ -139,7 +177,7 @@ def request_json(url, payload, expected=(200, 202, 204)):
         return response.status
 
 
-def send_ga(events):
+def send_ga(events, client_id_start=100000):
     measurement=os.getenv('GA_MEASUREMENT_ID','').strip()
     secret=os.getenv('GA_API_SECRET','').strip()
     if not measurement or not secret: raise RuntimeError('Set GA_MEASUREMENT_ID and GA_API_SECRET in local .env')
@@ -155,8 +193,8 @@ def send_ga(events):
             params.update(session_id=1800000000+n,engagement_time_msec=1000)
             ga_events.append({'name':item['event'],'params':params})
         for offset in range(0,len(ga_events),25):
-            request_json(url,{'client_id':f'20261207.{100000+n}','events':ga_events[offset:offset+25]},expected=(204,))
-        if n%50==0: print(f'GA4 accepted {n}/400 synthetic clients',flush=True)
+            request_json(url,{'client_id':f'20261207.{client_id_start+n}','events':ga_events[offset:offset+25]},expected=(204,))
+        if n%50==0: print(f'GA4 accepted {n}/{len(grouped)} synthetic clients',flush=True)
         time.sleep(.04)
 
 
@@ -185,23 +223,29 @@ def send_posthog(events):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--send-ga',action='store_true')
+    parser.add_argument('--send-ga-topup',action='store_true',
+                        help='Send 68 additional labeled current-time GA4 demo visitors')
     parser.add_argument('--send-posthog',action='store_true')
     parser.add_argument('--send-posthog-history',action='store_true',
                         help='Send additional Nov 1-Dec 2 synthetic PostHog events')
     args=parser.parse_args()
     events=make_events()
-    report_events=events + make_historical_events() if args.send_posthog_history else events
+    report_events=(events + make_historical_events() if args.send_posthog_history
+                   else make_ga_topup_events() if args.send_ga_topup else events)
     counts=Counter((e['properties']['experiment_variant'],e['event']) for e in report_events)
     summary={variant:{name:n for (v,name),n in counts.items() if v==variant} for variant in ('A','B')}
     print(json.dumps({'dataset':DATASET,'experiment_id':DEMO_ID,'synthetic':True,
                       'unique_visitors':{variant:counts[variant,'experiment_exposure'] for variant in ('A','B')},
-                      'historical_extension':args.send_posthog_history,'events':summary},indent=2))
-    if args.send_ga or args.send_posthog or args.send_posthog_history:
+                      'historical_extension':args.send_posthog_history,
+                      'ga_demo_total_after_topup':468 if args.send_ga_topup else None,
+                      'events':summary},indent=2))
+    if args.send_ga or args.send_ga_topup or args.send_posthog or args.send_posthog_history:
         from dotenv import load_dotenv
         load_dotenv(Path(__file__).resolve().parents[1]/'.env')
     if args.send_posthog: send_posthog(events)
     if args.send_posthog_history: send_posthog(make_historical_events())
     if args.send_ga: send_ga(events)
+    if args.send_ga_topup: send_ga(make_ga_topup_events(), client_id_start=200000)
 
 
 if __name__=='__main__': main()
