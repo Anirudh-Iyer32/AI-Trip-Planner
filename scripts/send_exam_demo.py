@@ -1,0 +1,138 @@
+"""Deterministic, explicitly synthetic Voyage classroom analytics scenario.
+
+Dry run by default. --send-ga uses local GA4 Measurement Protocol credentials.
+--send-posthog uses the public PostHog project token from the deployed app.
+Synthetic events use a separate experiment ID and never represent real visitors.
+"""
+import argparse
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import time
+import urllib.parse
+import urllib.request
+
+DEMO_ID = 'voyage_ab_exam_demo_v1'
+DATASET = 'voyage_exam_demo_v1'
+NOW = datetime.now(timezone.utc)
+BASE = (NOW - timedelta(days=4)).replace(hour=9, minute=0, second=0, microsecond=0)
+
+
+def make_events():
+    events = []
+    cohorts = {'A': list(range(180)), 'B': list(range(180, 400))}
+    for variant, people in cohorts.items():
+        for local_index, user_index in enumerate(people):
+            # Three acquisition days let PostHog show Day 1 and Day 2 retention.
+            acquired = BASE + timedelta(days=local_index % 3, minutes=(local_index * 11) % 600)
+            uid = f'voyage-demo-{user_index:04d}'
+            common = {'app':'voyage','schema_version':1,'experiment_id':DEMO_ID,
+                      'experiment_variant':variant,'assignment_type':'synthetic_test',
+                      'demo_dataset':DATASET,'test_data':True,'page_name':'version_b' if variant == 'B' else 'planner'}
+            def add(name, seconds, **extra):
+                events.append({'event':name,'distinct_id':uid,'timestamp':(acquired+timedelta(seconds=seconds)).isoformat(),
+                               'properties':{**common,**extra,'$session_id':f'demo-session-{user_index:04d}'}})
+            add('page_view', 0)
+            add('experiment_exposure', 2)
+            if variant == 'A':
+                if local_index < 108: add('plan_started', 45)
+                if local_index < 70: add('plan_generated', 185, duration_seconds=140)
+                if local_index < 30: add('plan_downloaded', 205)
+                if local_index < 14: add('plan_feedback_submitted', 220, rating=4)
+                add('session_summary', 200, session_duration_seconds=200, meaningful_clicks=2+(local_index%4))
+            else:
+                if local_index < 154: add('destination_viewed', 20, destination='coorg')
+                if local_index < 93: add('destination_filter_used', 28, filter='nature')
+                if local_index < 56: add('destination_recommended', 32)
+                if local_index < 145:
+                    add('planner_opened', 40)
+                    add('planner_brief_started', 52)
+                    add('plan_started', 90)
+                if local_index < 123:
+                    add('plan_generated', 230, duration_seconds=140)
+                    if local_index < 117: add('plan_auto_saved', 235)
+                    if local_index < 69: add('trip_reopened', 86400, return_day=1)
+                    if local_index < 43: add('trip_reopened', 172800, return_day=2)
+                if local_index < 44: add('trip_comparison_viewed', 247)
+                if local_index < 58: add('weather_checked', 251)
+                if local_index < 49: add('trip_assistant_asked', 254)
+                if local_index < 33: add('booking_check_completed', 258)
+                if local_index < 47: add('offer_check_completed', 262)
+                if local_index < 40: add('pdf_checkout_viewed', 270)
+                if local_index < 23: add('pdf_payment_started', 280)
+                if local_index < 11:
+                    add('pdf_payment_verified', 300, amount_inr=49, payment_mode='synthetic_test')
+                    add('plan_downloaded', 305, format='pdf')
+                add('session_summary', 345, session_duration_seconds=345, meaningful_clicks=4+(local_index%5))
+    return events
+
+
+def request_json(url, payload, expected=(200, 202, 204)):
+    req=urllib.request.Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=30) as response:
+        if response.status not in expected: raise RuntimeError(f'HTTP {response.status}')
+        return response.status
+
+
+def send_ga(events):
+    measurement=os.getenv('GA_MEASUREMENT_ID','').strip()
+    secret=os.getenv('GA_API_SECRET','').strip()
+    if not measurement or not secret: raise RuntimeError('Set GA_MEASUREMENT_ID and GA_API_SECRET in local .env')
+    url='https://www.google-analytics.com/mp/collect?'+urllib.parse.urlencode({'measurement_id':measurement,'api_secret':secret})
+    grouped={}
+    for event in events: grouped.setdefault(event['distinct_id'],[]).append(event)
+    for n,(uid,items) in enumerate(grouped.items(),1):
+        # GA4 MP accepts events up to 72 hours old, so send this scenario at current time.
+        # PostHog receives the dated sequence for retention analysis.
+        ga_events=[]
+        for item in items:
+            params={k:v for k,v in item['properties'].items() if not k.startswith('$')}
+            params.update(session_id=1800000000+n,engagement_time_msec=1000)
+            ga_events.append({'name':item['event'],'params':params})
+        for offset in range(0,len(ga_events),25):
+            request_json(url,{'client_id':f'20261207.{100000+n}','events':ga_events[offset:offset+25]},expected=(204,))
+        if n%50==0: print(f'GA4 accepted {n}/400 synthetic clients',flush=True)
+        time.sleep(.04)
+
+
+def send_posthog(events):
+    token=os.getenv('POSTHOG_PROJECT_TOKEN','').strip()
+    host=os.getenv('POSTHOG_HOST','https://us.i.posthog.com').strip().rstrip('/')
+    if not token:
+        req=urllib.request.Request('https://ai-trip-planner-3-wpbu.onrender.com/analytics-config')
+        with urllib.request.urlopen(req,timeout=90) as response: config=json.load(response)
+        token=config.get('posthog_project_token','')
+        host=config.get('posthog_host',host).rstrip('/')
+    if not token: raise RuntimeError('No PostHog project token found in environment or deployed analytics config')
+    # Stable event UUIDs make retries idempotent in PostHog.
+    import uuid
+    batch=[]
+    for item in events:
+        event={**item,'uuid':str(uuid.uuid5(uuid.NAMESPACE_URL,DATASET+item['distinct_id']+item['event']+item['timestamp']))}
+        batch.append(event)
+        if len(batch)==100:
+            request_json(host+'/batch/',{'api_key':token,'batch':batch})
+            batch=[]
+    if batch: request_json(host+'/batch/',{'api_key':token,'batch':batch})
+    print('PostHog accepted synthetic event batches',flush=True)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--send-ga',action='store_true')
+    parser.add_argument('--send-posthog',action='store_true')
+    args=parser.parse_args()
+    events=make_events()
+    counts=Counter((e['properties']['experiment_variant'],e['event']) for e in events)
+    summary={variant:{name:n for (v,name),n in counts.items() if v==variant} for variant in ('A','B')}
+    print(json.dumps({'dataset':DATASET,'experiment_id':DEMO_ID,'synthetic':True,'unique_visitors':{'A':180,'B':220},'events':summary},indent=2))
+    if args.send_ga or args.send_posthog:
+        from dotenv import load_dotenv
+        load_dotenv(Path(__file__).resolve().parents[1]/'.env')
+    if args.send_posthog: send_posthog(events)
+    if args.send_ga: send_ga(events)
+
+
+if __name__=='__main__': main()

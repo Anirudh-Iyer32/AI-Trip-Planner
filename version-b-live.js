@@ -48,7 +48,7 @@
     trip.activities = plan.days.map(day => day.activities.map(a => ({...a})));
     selectedDay = Math.min(selectedDay, plan.days.length - 1);
     renderTrip();
-    if (isNew) { trip.saved = true; window.saveVoyageTrip?.(trip).then(() => renderTrip()).catch(() => { trip.saved = false; renderTrip(); toast("Trip created, but could not be saved. Use Save trip to retry."); }); }
+    if (isNew) { trip.saved = true; window.saveVoyageTrip?.(trip).then(() => { renderTrip(); track('plan_auto_saved'); }).catch(() => { trip.saved = false; renderTrip(); toast("Trip created, but could not be saved. Use Save trip to retry."); }); }
     else if (trip.saved) window.persistSavedTrip?.(trip);
   }
   const baseRenderTrip = renderTrip;
@@ -177,6 +177,8 @@
   };
   async function generate(button) {
     const brief = tripData();
+    const startedAt = performance.now();
+    track('plan_started', {source:'guided_setup'});
     const restore = busy(button, 'Researching places and building days…');
     document.querySelector('#trip-form').setAttribute('aria-busy', 'true');
     try {
@@ -185,7 +187,7 @@
       commitPlan(plan, brief, true);
       navigate('trip');
       startEnrichment(plan);
-      track('plan_generated', {source:'guided_setup', duration_days:brief.days, budget_tier:brief.budget<20000?'low':brief.budget<50000?'mid':'high'});
+      track('plan_generated', {source:'guided_setup', duration_days:brief.days, duration_seconds:Math.round((performance.now()-startedAt)/1000), budget_tier:brief.budget<20000?'low':brief.budget<50000?'mid':'high'});
       toast('Your itinerary is ready. Review and refine it below.');
     } catch(error) {showError(error.message); track('plan_failed',{source:'guided_setup',reason:'v2_request'});}
     finally {restore(); document.querySelector('#trip-form').removeAttribute('aria-busy');}
