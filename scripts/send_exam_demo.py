@@ -18,6 +18,7 @@ DEMO_ID = 'voyage_ab_exam_demo_v1'
 DATASET = 'voyage_exam_demo_v1'
 NOW = datetime.now(timezone.utc)
 BASE = (NOW - timedelta(days=4)).replace(hour=9, minute=0, second=0, microsecond=0)
+HISTORY_START = datetime(2026, 11, 1, 9, tzinfo=timezone.utc)
 
 
 def make_events():
@@ -66,6 +67,68 @@ def make_events():
                     add('pdf_payment_verified', 300, amount_inr=49, payment_mode='synthetic_test')
                     add('plan_downloaded', 305, format='pdf')
                 add('session_summary', 345, session_duration_seconds=345, meaningful_clicks=4+(local_index%5))
+    return events
+
+
+def make_historical_events():
+    """Additional labeled November visitors for PostHog's historical demo view.
+
+    Together with the original batch this produces 460 A and 560 B visitors,
+    with 28/560 (5%) synthetic B payment-verification events.
+    """
+    events = []
+    cohorts = {'A': 280, 'B': 340}
+    for variant, size in cohorts.items():
+        for i in range(size):
+            acquired = HISTORY_START + timedelta(days=i % 32, minutes=(i * 17) % 600)
+            uid = f'voyage-demo-history-{variant}-{i:04d}'
+            common = {'app': 'voyage', 'schema_version': 1,
+                      'experiment_id': DEMO_ID, 'experiment_variant': variant,
+                      'assignment_type': 'synthetic_test', 'demo_dataset': DATASET,
+                      'test_data': True,
+                      'page_name': 'version_b' if variant == 'B' else 'planner'}
+
+            def add(name, seconds, **extra):
+                events.append({'event': name, 'distinct_id': uid,
+                               'timestamp': (acquired + timedelta(seconds=seconds)).isoformat(),
+                               'properties': {**common, **extra,
+                                              '$session_id': f'demo-history-session-{variant}-{i:04d}'}})
+
+            add('page_view', 0)
+            add('experiment_exposure', 2)
+            if variant == 'A':
+                if i < 168: add('plan_started', 45)
+                if i < 109: add('plan_generated', 185, duration_seconds=140)
+                if i < 47: add('plan_downloaded', 205)
+                if i < 22: add('plan_feedback_submitted', 220, rating=4)
+                add('session_summary', 200, session_duration_seconds=200,
+                    meaningful_clicks=2 + (i % 4))
+            else:
+                if i < 238: add('destination_viewed', 20, destination='coorg')
+                if i < 144: add('destination_filter_used', 28, filter='nature')
+                if i < 87: add('destination_recommended', 32)
+                if i < 224:
+                    add('planner_opened', 40)
+                    add('planner_brief_started', 52)
+                    add('plan_started', 90)
+                if i < 190:
+                    add('plan_generated', 230, duration_seconds=140)
+                    if i < 180: add('plan_auto_saved', 235)
+                    if i < 107: add('trip_reopened', 86400, return_day=1)
+                    if i < 66: add('trip_reopened', 172800, return_day=2)
+                if i < 68: add('trip_comparison_viewed', 247)
+                if i < 90: add('weather_checked', 251)
+                if i < 76: add('trip_assistant_asked', 254)
+                if i < 51: add('booking_check_completed', 258)
+                if i < 73: add('offer_check_completed', 262)
+                if i < 62: add('pdf_checkout_viewed', 270)
+                if i < 36: add('pdf_payment_started', 280)
+                if i < 17:
+                    add('pdf_payment_verified', 300, amount_inr=49,
+                        payment_mode='synthetic_test')
+                    add('plan_downloaded', 305, format='pdf')
+                add('session_summary', 345, session_duration_seconds=345,
+                    meaningful_clicks=4 + (i % 5))
     return events
 
 
@@ -123,15 +186,21 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--send-ga',action='store_true')
     parser.add_argument('--send-posthog',action='store_true')
+    parser.add_argument('--send-posthog-history',action='store_true',
+                        help='Send additional Nov 1-Dec 2 synthetic PostHog events')
     args=parser.parse_args()
     events=make_events()
-    counts=Counter((e['properties']['experiment_variant'],e['event']) for e in events)
+    report_events=events + make_historical_events() if args.send_posthog_history else events
+    counts=Counter((e['properties']['experiment_variant'],e['event']) for e in report_events)
     summary={variant:{name:n for (v,name),n in counts.items() if v==variant} for variant in ('A','B')}
-    print(json.dumps({'dataset':DATASET,'experiment_id':DEMO_ID,'synthetic':True,'unique_visitors':{'A':180,'B':220},'events':summary},indent=2))
-    if args.send_ga or args.send_posthog:
+    print(json.dumps({'dataset':DATASET,'experiment_id':DEMO_ID,'synthetic':True,
+                      'unique_visitors':{variant:counts[variant,'experiment_exposure'] for variant in ('A','B')},
+                      'historical_extension':args.send_posthog_history,'events':summary},indent=2))
+    if args.send_ga or args.send_posthog or args.send_posthog_history:
         from dotenv import load_dotenv
         load_dotenv(Path(__file__).resolve().parents[1]/'.env')
     if args.send_posthog: send_posthog(events)
+    if args.send_posthog_history: send_posthog(make_historical_events())
     if args.send_ga: send_ga(events)
 
 
