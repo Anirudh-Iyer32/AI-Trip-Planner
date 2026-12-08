@@ -230,7 +230,7 @@ class PaidPdfRequest(PdfRequest):
     razorpay_signature: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
 
 
-PDF_PRICE_PAISE = 4900
+PDF_PRICE_PAISE = 9900
 
 
 def _payment_keys():

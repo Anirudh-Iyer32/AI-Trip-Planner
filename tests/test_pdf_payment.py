@@ -28,7 +28,7 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
     def test_payment_config_accepts_live_keys_without_exposing_secret(self):
         with patch.dict(main.os.environ, {"RAZORPAY_KEY_ID": "rzp_live_example", "RAZORPAY_KEY_SECRET": "secret"}):
             self.assertEqual(main._payment_keys(), ("rzp_live_example", "secret"))
-            self.assertEqual(main.payment_config(), {"configured": True, "test_mode": False, "price_inr": 49})
+            self.assertEqual(main.payment_config(), {"configured": True, "test_mode": False, "price_inr": 99})
 
     def test_payment_config_rejects_unknown_key(self):
         with patch.dict(main.os.environ, {"RAZORPAY_KEY_ID": "unknown", "RAZORPAY_KEY_SECRET": "secret"}):
@@ -44,19 +44,19 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
     async def test_order_binds_account_and_exact_plan(self):
         with patch.object(main, "_payment_keys", return_value=("rzp_test_key", "secret")), \
              patch.object(main, "_razorpay", new_callable=AsyncMock,
-                          return_value={"id": "order_123", "amount": 4900}) as provider:
+                          return_value={"id": "order_123", "amount": 9900}) as provider:
             result = await main.v2_pdf_order(
                 main.PdfRequest(destination="Coorg", plan=self.plan), self.request)
         self.assertTrue(result["test_mode"])
         sent = provider.await_args.kwargs["json"]
         self.assertEqual(sent["notes"]["user_id"], "user-1")
         self.assertEqual(sent["notes"]["plan_digest"], main._plan_digest("Coorg", self.plan))
-        self.assertEqual(sent["amount"], 4900)
+        self.assertEqual(sent["amount"], 9900)
 
     async def test_live_order_discloses_live_mode(self):
         with patch.object(main, "_payment_keys", return_value=("rzp_live_key", "secret")), \
              patch.object(main, "_razorpay", new_callable=AsyncMock,
-                          return_value={"id": "order_123", "amount": 4900}):
+                          return_value={"id": "order_123", "amount": 9900}):
             result = await main.v2_pdf_order(main.PdfRequest(destination="Coorg", plan=self.plan), self.request)
         self.assertFalse(result["test_mode"])
 
@@ -69,11 +69,11 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
             provider.assert_not_awaited()
 
     async def test_rejects_payment_for_another_account(self):
-        order = {"id": "order_123", "status": "paid", "amount": 4900,
+        order = {"id": "order_123", "status": "paid", "amount": 9900,
                  "currency": "INR", "notes": {"user_id": "user-2",
                  "plan_digest": main._plan_digest("Coorg", self.plan)}}
         payment = {"id": "pay_123", "order_id": "order_123", "status": "captured",
-                   "amount": 4900, "currency": "INR"}
+                   "amount": 9900, "currency": "INR"}
         with patch.object(main, "_payment_keys", return_value=("rzp_test_key", "secret")), \
              patch.object(main, "_razorpay", new_callable=AsyncMock, side_effect=[order, payment]):
             with self.assertRaises(HTTPException) as error:
@@ -81,11 +81,11 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 403)
 
     async def test_rejects_uncaptured_payment(self):
-        order = {"id": "order_123", "status": "attempted", "amount": 4900,
+        order = {"id": "order_123", "status": "attempted", "amount": 9900,
                  "currency": "INR", "notes": {"user_id": "user-1",
                  "plan_digest": main._plan_digest("Coorg", self.plan)}}
         payment = {"id": "pay_123", "order_id": "order_123", "status": "authorized",
-                   "amount": 4900, "currency": "INR"}
+                   "amount": 9900, "currency": "INR"}
         with patch.object(main, "_payment_keys", return_value=("rzp_test_key", "secret")), \
              patch.object(main, "_razorpay", new_callable=AsyncMock, side_effect=[order, payment]):
             with self.assertRaises(HTTPException) as error:
@@ -93,11 +93,11 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 403)
 
     async def test_paid_pdf_is_returned_privately(self):
-        order = {"id": "order_123", "status": "paid", "amount": 4900,
+        order = {"id": "order_123", "status": "paid", "amount": 9900,
                  "currency": "INR", "notes": {"user_id": "user-1",
                  "plan_digest": main._plan_digest("Coorg", self.plan)}}
         payment = {"id": "pay_123", "order_id": "order_123", "status": "captured",
-                   "amount": 4900, "currency": "INR"}
+                   "amount": 9900, "currency": "INR"}
         def fake_pdf(destination, plan, directory):
             Path(directory, "test.pdf").write_bytes(b"%PDF-test")
             return "test.pdf"

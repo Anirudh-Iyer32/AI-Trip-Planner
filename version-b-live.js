@@ -62,7 +62,7 @@
       try {baseRenderTrip();} finally {trip.activities = originalActivities; trip.destination = originalDestination;}
     } else baseRenderTrip();
     if (!trip?.plan) return;
-    document.querySelector('#download-trip').textContent = trip.pdfPayment ? 'Download unlocked PDF' : 'Get PDF · ₹49';
+    document.querySelector('#download-trip').textContent = trip.pdfPayment ? 'Download unlocked PDF' : 'Get PDF · ₹99';
     const day = trip.plan.days[selectedDay];
     const content = document.querySelector('#day-content');
     content.querySelector('.day-title').textContent = `Day ${selectedDay + 1}: ${day.title.replace(/^Day\s*\d+\s*[:–—-]\s*/i, '')}`;
@@ -331,9 +331,10 @@
       if(!paymentConfig.configured) throw new Error('Checkout is not configured yet.');
     } catch(error) {toast(error.message || 'Checkout is unavailable.');return;}
     const mode=paymentConfig.test_mode ? 'razorpay_test' : 'razorpay_live';
-    const notice=paymentConfig.test_mode ? 'Razorpay test checkout. No real money will be charged.' : 'Real payment. Razorpay will charge ₹49 if you complete checkout.';
-    drawer('Get your itinerary PDF',`<div class="pdf-checkout"><p>Your complete ${escapeHTML(trip.destination)} itinerary, ready to keep offline.</p><div class="pdf-checkout-price"><span>PDF download</span><strong>₹49</strong></div><p class="pdf-test-note">${notice}</p><button class="button button-dark" id="pay-for-pdf" type="button">${paymentConfig.test_mode ? 'Continue to test payment' : 'Continue to payment'}</button><p class="fine-print">Your plan stays available in My trips. A successful payment unlocks this PDF for the current plan.</p></div>`);
-    track('pdf_checkout_viewed',{price_inr:49,payment_mode:mode});
+    const price=Number(paymentConfig.price_inr);
+    const notice=paymentConfig.test_mode ? 'Razorpay test checkout. No real money will be charged.' : `Real payment. Razorpay will charge ₹${price} if you complete checkout.`;
+    drawer('Get your itinerary PDF',`<div class="pdf-checkout"><p>Your complete ${escapeHTML(trip.destination)} itinerary, ready to keep offline.</p><div class="pdf-checkout-price"><span>PDF download</span><strong>₹${price}</strong></div><p class="pdf-test-note">${notice}</p><button class="button button-dark" id="pay-for-pdf" type="button">${paymentConfig.test_mode ? 'Continue to test payment' : 'Continue to payment'}</button><p class="fine-print">Your plan stays available in My trips. A successful payment unlocks this PDF for the current plan.</p></div>`);
+    track('pdf_checkout_viewed',{price_inr:price,payment_mode:mode});
     document.querySelector('#pay-for-pdf').onclick=async()=>{
       const payButton=document.querySelector('#pay-for-pdf');
       const restore=busy(payButton,'Opening checkout…');
@@ -342,11 +343,11 @@
         const order=await api('pdf/order',{destination:trip.destination,plan:trip.plan});
         if(order.test_mode !== paymentConfig.test_mode) throw new Error('Checkout mode changed. Reopen the PDF payment screen.');
         await loadCheckout();
-        track('pdf_payment_started',{price_inr:49,payment_mode:mode});
+        track('pdf_payment_started',{price_inr:price,payment_mode:mode});
         let paymentCompleted=false;
         const checkout=new window.Razorpay({
           key:order.key_id,amount:order.amount,currency:order.currency,order_id:order.order_id,
-          name:'VOYAGE',description:paymentConfig.test_mode ? 'Itinerary PDF · test payment' : 'Itinerary PDF · ₹49',
+          name:'VOYAGE',description:paymentConfig.test_mode ? 'Itinerary PDF · test payment' : `Itinerary PDF · ₹${price}`,
           theme:{color:'#193c49'},
           handler:async response=>{
             paymentCompleted=true;
@@ -360,7 +361,7 @@
               if(trip.saved) window.persistSavedTrip?.(trip);
               await deliverPdf(payment);
               renderTrip();
-              track('pdf_payment_verified',{price_inr:49,payment_mode:mode});
+              track('pdf_payment_verified',{price_inr:price,payment_mode:mode});
               closeDrawer();
             }catch(error){
               showError(`${error.message} Your payment details are saved; retry the PDF without paying again.`,true);
