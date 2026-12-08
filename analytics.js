@@ -82,7 +82,7 @@
         defaults: '2026-05-30',
         autocapture: false,
         capture_pageview: false,
-        capture_pageleave: false,
+        capture_pageleave: true,
         disable_session_recording: true,
       });
       providers.push((name, data) => {
