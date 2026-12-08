@@ -3,6 +3,7 @@ from utils.model_loader import ModelLoader
 from prompt_library.prompt import SYSTEM_PROMPT
 from langgraph.graph import StateGraph, MessagesState, END, START
 from langgraph.prebuilt import ToolNode, tools_condition
+from langchain_core.messages import ToolMessage
 
 from tools.weather_info_tool import WeatherInfoTool
 from tools.place_search_tool import PlaceSearchTool
@@ -36,7 +37,11 @@ class GraphBuilder():
         """MAIN Agent Function"""
         user_question = state["messages"]
         input_question = [self.system_prompt] +user_question
-        response = self.llm_with_tools.invoke(input_question)
+        tools_used = sum(isinstance(message, ToolMessage) for message in user_question)
+        # The prompt asks for at most two tools. Enforce that limit so the
+        # model cannot loop until LangGraph aborts without an itinerary.
+        model = self.llm if tools_used >= 2 else self.llm_with_tools
+        response = model.invoke(input_question)
         return {'messages':[response]}
 
     def build_graph(self):
