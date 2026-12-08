@@ -236,9 +236,17 @@ PDF_PRICE_PAISE = 4900
 def _payment_keys():
     key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
     key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
-    if not key_id.startswith("rzp_test_") or not key_secret:
-        raise HTTPException(status_code=503, detail="Test checkout is not configured yet.")
+    if not key_id.startswith(("rzp_test_", "rzp_live_")) or not key_secret:
+        raise HTTPException(status_code=503, detail="PDF checkout is not configured yet.")
     return key_id, key_secret
+
+
+@app.get("/payment-config")
+def payment_config():
+    """Publish only the checkout mode and price, never the API secret."""
+    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    return {"configured": key_id.startswith(("rzp_test_", "rzp_live_")) and bool(os.getenv("RAZORPAY_KEY_SECRET")),
+            "test_mode": not key_id.startswith("rzp_live_"), "price_inr": PDF_PRICE_PAISE // 100}
 
 
 def _plan_digest(destination: str, plan: TripPlan) -> str:
@@ -266,12 +274,12 @@ async def v2_pdf_order(payload: PdfRequest, request: Request):
         "receipt": f"voyage_pdf_{secrets.token_hex(10)}",
         "notes": {"user_id": request.state.user_id,
                   "plan_digest": _plan_digest(payload.destination, payload.plan),
-                  "purpose": "voyage_pdf_test"},
+                  "purpose": "voyage_pdf"},
     })
     if not order.get("id") or order.get("amount") != PDF_PRICE_PAISE:
         raise HTTPException(status_code=502, detail="Could not start checkout. Please try again.")
     return {"key_id": key_id, "order_id": order["id"], "amount": PDF_PRICE_PAISE,
-            "currency": "INR", "test_mode": True}
+            "currency": "INR", "test_mode": key_id.startswith("rzp_test_")}
 
 
 class EnrichRequest(BaseModel):

@@ -85,7 +85,16 @@
         capture_pageleave: false,
         disable_session_recording: true,
       });
-      providers.push((name, data) => window.posthog.capture(name, data));
+      providers.push((name, data) => {
+        window.posthog.capture(name, data);
+        // PostHog's overview uses its native $pageview event, while our
+        // cross-platform reports keep the shared page_view event name.
+        if (name === 'page_view') window.posthog.capture('$pageview', {
+          ...data, $current_url: window.location.origin + window.location.pathname,
+          $pathname: window.location.pathname,
+          $host: window.location.host,
+        });
+      });
     }
     track('page_view', { page_name: isVersionB ? 'version_b' : 'planner' });
     if (isAssignedVisit) track('experiment_exposure');

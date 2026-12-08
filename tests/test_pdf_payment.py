@@ -25,6 +25,16 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
         self.request = SimpleNamespace(state=SimpleNamespace(user_id="user-1"))
         self.signature = hmac.new(b"secret", b"order_123|pay_123", hashlib.sha256).hexdigest()
 
+    def test_payment_config_accepts_live_keys_without_exposing_secret(self):
+        with patch.dict(main.os.environ, {"RAZORPAY_KEY_ID": "rzp_live_example", "RAZORPAY_KEY_SECRET": "secret"}):
+            self.assertEqual(main._payment_keys(), ("rzp_live_example", "secret"))
+            self.assertEqual(main.payment_config(), {"configured": True, "test_mode": False, "price_inr": 49})
+
+    def test_payment_config_rejects_unknown_key(self):
+        with patch.dict(main.os.environ, {"RAZORPAY_KEY_ID": "unknown", "RAZORPAY_KEY_SECRET": "secret"}):
+            with self.assertRaises(HTTPException):
+                main._payment_keys()
+
     def payload(self, signature=None):
         return main.PaidPdfRequest(
             destination="Coorg", plan=self.plan, razorpay_order_id="order_123",
@@ -42,6 +52,13 @@ class PaidPdfTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent["notes"]["user_id"], "user-1")
         self.assertEqual(sent["notes"]["plan_digest"], main._plan_digest("Coorg", self.plan))
         self.assertEqual(sent["amount"], 4900)
+
+    async def test_live_order_discloses_live_mode(self):
+        with patch.object(main, "_payment_keys", return_value=("rzp_live_key", "secret")), \
+             patch.object(main, "_razorpay", new_callable=AsyncMock,
+                          return_value={"id": "order_123", "amount": 4900}):
+            result = await main.v2_pdf_order(main.PdfRequest(destination="Coorg", plan=self.plan), self.request)
+        self.assertFalse(result["test_mode"])
 
     async def test_rejects_invalid_signature_before_fetching_payment(self):
         with patch.object(main, "_payment_keys", return_value=("rzp_test_key", "secret")), \

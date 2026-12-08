@@ -16,8 +16,7 @@ import urllib.request
 
 DEMO_ID = 'voyage_ab_exam_demo_v1'
 DATASET = 'voyage_exam_demo_v1'
-NOW = datetime.now(timezone.utc)
-BASE = (NOW - timedelta(days=4)).replace(hour=9, minute=0, second=0, microsecond=0)
+BASE = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
 HISTORY_START = datetime(2026, 11, 1, 9, tzinfo=timezone.utc)
 
 
@@ -170,6 +169,29 @@ def make_ga_topup_events():
     return events
 
 
+def make_posthog_overview_events():
+    """Native page events for PostHog's default overview, still clearly synthetic."""
+    source = make_events() + make_historical_events()
+    durations = {event['distinct_id']: event['properties']['session_duration_seconds']
+                 for event in source if event['event'] == 'session_summary'}
+    events = []
+    for event in source:
+        if event['event'] != 'page_view':
+            continue
+        import uuid
+        variant = event['properties']['experiment_variant']
+        path = '/version-b' if variant == 'B' else '/'
+        session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, DATASET + event['distinct_id']))
+        props = {**event['properties'], '$session_id': session_id,
+                 '$current_url': 'https://ai-trip-planner-3-wpbu.onrender.com' + path,
+                 '$pathname': path, '$host': 'ai-trip-planner-3-wpbu.onrender.com'}
+        events.append({**event, 'event': '$pageview', 'properties': props})
+        leave_time = datetime.fromisoformat(event['timestamp']) + timedelta(seconds=durations[event['distinct_id']])
+        events.append({**event, 'event': '$pageleave', 'timestamp': leave_time.isoformat(),
+                       'properties': props})
+    return events
+
+
 def request_json(url, payload, expected=(200, 202, 204)):
     req=urllib.request.Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=30) as response:
@@ -228,6 +250,8 @@ def main():
     parser.add_argument('--send-posthog',action='store_true')
     parser.add_argument('--send-posthog-history',action='store_true',
                         help='Send additional Nov 1-Dec 2 synthetic PostHog events')
+    parser.add_argument('--send-posthog-overview',action='store_true',
+                        help='Send labeled $pageview/$pageleave events for PostHog overview')
     args=parser.parse_args()
     events=make_events()
     report_events=(events + make_historical_events() if args.send_posthog_history
@@ -239,11 +263,12 @@ def main():
                       'historical_extension':args.send_posthog_history,
                       'ga_demo_total_after_topup':468 if args.send_ga_topup else None,
                       'events':summary},indent=2))
-    if args.send_ga or args.send_ga_topup or args.send_posthog or args.send_posthog_history:
+    if args.send_ga or args.send_ga_topup or args.send_posthog or args.send_posthog_history or args.send_posthog_overview:
         from dotenv import load_dotenv
         load_dotenv(Path(__file__).resolve().parents[1]/'.env')
     if args.send_posthog: send_posthog(events)
     if args.send_posthog_history: send_posthog(make_historical_events())
+    if args.send_posthog_overview: send_posthog(make_posthog_overview_events())
     if args.send_ga: send_ga(events)
     if args.send_ga_topup: send_ga(make_ga_topup_events(), client_id_start=200000)
 

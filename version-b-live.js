@@ -44,6 +44,7 @@
     if (isNew) trip = {...brief, id:Date.now(), createdAt:new Date().toISOString(), reviewed:false, saved:false, shared:false};
     trip.plan = plan;
     delete trip.pdfPayment;
+    delete trip.pdfPaymentMode;
     if (isNew) trip.budgetScenario = null;
     trip.activities = plan.days.map(day => day.activities.map(a => ({...a})));
     selectedDay = Math.min(selectedDay, plan.days.length - 1);
@@ -61,7 +62,7 @@
       try {baseRenderTrip();} finally {trip.activities = originalActivities; trip.destination = originalDestination;}
     } else baseRenderTrip();
     if (!trip?.plan) return;
-    document.querySelector('#download-trip').textContent = trip.pdfPayment ? 'Download unlocked PDF' : 'Get PDF · ₹49 test';
+    document.querySelector('#download-trip').textContent = trip.pdfPayment ? 'Download unlocked PDF' : 'Get PDF · ₹49';
     const day = trip.plan.days[selectedDay];
     const content = document.querySelector('#day-content');
     content.querySelector('.day-title').textContent = `Day ${selectedDay + 1}: ${day.title.replace(/^Day\s*\d+\s*[:–—-]\s*/i, '')}`;
@@ -311,7 +312,7 @@
     const link=document.createElement('a');
     link.href=url;link.download=`Voyage-${trip.destination.replace(/[^a-z0-9]/gi,'-')}.pdf`;
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
-    track('plan_downloaded',{format:'pdf',payment_mode:'razorpay_test'});
+    track('plan_downloaded',{format:'pdf',payment_mode:trip.pdfPaymentMode || 'razorpay'});
     toast('Your PDF is downloading.');
   }
   async function download(button) {
@@ -319,23 +320,33 @@
     if(trip.pdfPayment){
       const restore=busy(button,'Preparing PDF…');
       try{await deliverPdf(trip.pdfPayment);return;}
-      catch(error){if(!/unlock|verification/i.test(error.message)){toast(error.message);return;}delete trip.pdfPayment;renderTrip();if(trip.saved)window.persistSavedTrip?.(trip);}
+      catch(error){if(!/unlock|verification/i.test(error.message)){toast(error.message);return;}delete trip.pdfPayment;delete trip.pdfPaymentMode;renderTrip();if(trip.saved)window.persistSavedTrip?.(trip);}
       finally{restore()}
     }
-    drawer('Get your itinerary PDF',`<div class="pdf-checkout"><p>Your complete ${escapeHTML(trip.destination)} itinerary, ready to keep offline.</p><div class="pdf-checkout-price"><span>PDF download</span><strong>₹49</strong></div><p class="pdf-test-note">Razorpay test checkout · No real money will be charged.</p><button class="button button-dark" id="pay-for-pdf" type="button">Continue to test payment</button><p class="fine-print">Your plan stays available in My trips. A successful test payment unlocks this PDF for the current plan.</p></div>`);
-    track('pdf_checkout_viewed',{price_inr:49,payment_mode:'razorpay_test'});
+    let paymentConfig;
+    try {
+      const response=await fetch('/payment-config');
+      if(!response.ok) throw new Error('Checkout is unavailable. Please try again.');
+      paymentConfig=await response.json();
+      if(!paymentConfig.configured) throw new Error('Checkout is not configured yet.');
+    } catch(error) {toast(error.message || 'Checkout is unavailable.');return;}
+    const mode=paymentConfig.test_mode ? 'razorpay_test' : 'razorpay_live';
+    const notice=paymentConfig.test_mode ? 'Razorpay test checkout. No real money will be charged.' : 'Real payment. Razorpay will charge ₹49 if you complete checkout.';
+    drawer('Get your itinerary PDF',`<div class="pdf-checkout"><p>Your complete ${escapeHTML(trip.destination)} itinerary, ready to keep offline.</p><div class="pdf-checkout-price"><span>PDF download</span><strong>₹49</strong></div><p class="pdf-test-note">${notice}</p><button class="button button-dark" id="pay-for-pdf" type="button">${paymentConfig.test_mode ? 'Continue to test payment' : 'Continue to payment'}</button><p class="fine-print">Your plan stays available in My trips. A successful payment unlocks this PDF for the current plan.</p></div>`);
+    track('pdf_checkout_viewed',{price_inr:49,payment_mode:mode});
     document.querySelector('#pay-for-pdf').onclick=async()=>{
       const payButton=document.querySelector('#pay-for-pdf');
       const restore=busy(payButton,'Opening checkout…');
       try{
         await enrichmentPromise;
         const order=await api('pdf/order',{destination:trip.destination,plan:trip.plan});
+        if(order.test_mode !== paymentConfig.test_mode) throw new Error('Checkout mode changed. Reopen the PDF payment screen.');
         await loadCheckout();
-        track('pdf_payment_started',{price_inr:49,payment_mode:'razorpay_test'});
+        track('pdf_payment_started',{price_inr:49,payment_mode:mode});
         let paymentCompleted=false;
         const checkout=new window.Razorpay({
           key:order.key_id,amount:order.amount,currency:order.currency,order_id:order.order_id,
-          name:'VOYAGE',description:'Itinerary PDF · test payment',
+          name:'VOYAGE',description:paymentConfig.test_mode ? 'Itinerary PDF · test payment' : 'Itinerary PDF · ₹49',
           theme:{color:'#193c49'},
           handler:async response=>{
             paymentCompleted=true;
@@ -345,20 +356,21 @@
                 razorpay_payment_id:response.razorpay_payment_id,
                 razorpay_signature:response.razorpay_signature};
               trip.pdfPayment=payment;
+              trip.pdfPaymentMode=mode;
               if(trip.saved) window.persistSavedTrip?.(trip);
               await deliverPdf(payment);
               renderTrip();
-              track('pdf_payment_verified',{price_inr:49,payment_mode:'razorpay_test'});
+              track('pdf_payment_verified',{price_inr:49,payment_mode:mode});
               closeDrawer();
             }catch(error){
-              showError(`${error.message} Your test payment is saved; retry the PDF without paying again.`,true);
+              showError(`${error.message} Your payment details are saved; retry the PDF without paying again.`,true);
               payButton.disabled=false;payButton.textContent='Retry PDF download';
               payButton.onclick=async()=>{const reset=busy(payButton,'Preparing PDF…');try{await deliverPdf(trip.pdfPayment);closeDrawer()}catch(retryError){showError(retryError.message,true)}finally{reset()}};
             }
           },
           modal:{ondismiss:()=>{if(!paymentCompleted)track('pdf_checkout_cancelled');restore()}},
         });
-        checkout.on('payment.failed',()=>{showError('Test payment failed. Please retry checkout.',true);restore();track('pdf_payment_failed')});
+        checkout.on('payment.failed',()=>{showError('Payment failed. Please retry checkout.',true);restore();track('pdf_payment_failed',{payment_mode:mode})});
         checkout.open();
       }catch(error){showError(error.message,true);restore()}
     };
