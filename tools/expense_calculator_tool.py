@@ -12,7 +12,7 @@ class CalculatorTool():
         """Setup tools for the calculator tool"""
 
         @tool
-        def estimate_total_hotel_cost(price_per_nigt:str,total_days:float)->float:
+        def estimate_total_hotel_cost(price_per_nigt:float,total_days:float)->float:
             """Calculate Total Hotel Cost"""
             return self.calculator.multiply(price_per_nigt,total_days)
         
